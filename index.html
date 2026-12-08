@@ -258,6 +258,45 @@ img { max-width: 100%; height: auto; display: block; }
 .resume .s { font-size: 12px; opacity: 0.7; margin-top: 2px; }
 .resume .arrow { font-size: 18px; opacity: 0.7; }
 
+.random-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  background: var(--primary);
+  color: var(--on-primary);
+  border-radius: var(--radius);
+  padding: 18px 18px 16px;
+  margin-bottom: 8px;
+  text-align: left;
+  min-height: 72px;
+}
+.random-cta .t { font-weight: 600; font-size: 18px; letter-spacing: -0.02em; }
+.random-cta .s { font-size: 12px; opacity: 0.75; margin-top: 4px; line-height: 1.45; }
+.random-cta .arrow { font-size: 20px; opacity: 0.75; }
+.random-cta:active { opacity: 0.88; }
+.mode-note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0 2px 18px;
+}
+.flip-toggle {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 8px;
+  line-height: 1.5;
+  min-height: 44px;
+}
+.shuffle-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin: -4px 0 12px;
+}
+
 /* ---------- sections ---------- */
 .sec { margin-bottom: 26px; }
 .sec-h {
@@ -704,9 +743,10 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     filterSource: null,
     filterType: null,
     order: [], // question ids
-    optionOrder: {}, // id -> original option letters in display order, stable for this sitting
+    optionOrder: {}, // id -> original option letters in display order
+    reshuffleOnShow: false, // random mode: new option order each time a question is shown
     index: 0,
-    selected: [], // original letters, or fill strings
+    selected: [], // original option ids, or fill strings — never display letters
     submitted: false,
     lastResult: null, // {correct, noAnswer}
   };
@@ -717,6 +757,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     lastSession: null,
     autoCheck: false,
     theme: "system",
+    flipAsk: false, // optional stem flip, off by default; only explicit correct/incorrect asks
   };
 
   /* ---------- storage ---------- */
@@ -730,6 +771,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
         store.lastSession = s.lastSession || null;
         store.autoCheck = !!s.autoCheck;
         store.theme = s.theme || "system";
+        store.flipAsk = !!s.flipAsk;
       } else {
         // First open: put the 11 items missed on 学习通 into the wrong book.
         for (var si = 0; si < SEED_WRONG.length; si++) store.wrong[SEED_WRONG[si]] = true;
@@ -750,6 +792,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
           lastSession: store.lastSession,
           autoCheck: store.autoCheck,
           theme: store.theme,
+          flipAsk: !!store.flipAsk,
         })
       );
     } catch (e) {}
@@ -889,8 +932,69 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     }
     return a;
   }
+  function sameOrder(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  function shuffleDifferent(keys, prev) {
+    var next = shuffle(keys);
+    var guard = 0;
+    while (prev && sameOrder(next, prev) && guard < 6) {
+      next = shuffle(keys);
+      guard++;
+    }
+    if (prev && sameOrder(next, prev) && keys.length > 1) {
+      next = prev.slice();
+      next.unshift(next.pop());
+    }
+    return next;
+  }
   function optionKeys(q) {
     return Object.keys((q && q.options) || {});
+  }
+  // Only single-choice stems that explicitly ask which statement is correct
+  // or incorrect. 「不属于 / 不包括」and judge/fill stems are not this shape.
+  function stemFlipKind(q) {
+    if (!q || q.type !== "single") return null;
+    var stem = String(q.stem || "").replace(/\s+/g, "");
+    if (!/(?:下列|关于)/.test(stem)) return null;
+    if (/不正确的是$/.test(stem) || /错误的是$/.test(stem)) return "incorrect";
+    if (/正确的是$/.test(stem)) return "correct";
+    return null;
+  }
+  function flipEligible(q) {
+    var kind = stemFlipKind(q);
+    if (!kind) return null;
+    var keys = optionKeys(q);
+    var ans = (q && q.answer) || [];
+    if (!ans.length || ans.length >= keys.length) return null;
+    for (var i = 0; i < ans.length; i++) if (keys.indexOf(ans[i]) < 0) return null;
+    return kind;
+  }
+  function flipActive(q) {
+    if (!store.flipAsk) return null;
+    return flipEligible(q);
+  }
+  function flipEligibleCount() {
+    var n = 0;
+    for (var i = 0; i < QUESTIONS.length; i++) if (flipEligible(QUESTIONS[i])) n++;
+    return n;
+  }
+  function displayStem(q) {
+    var stem = (q && q.stem) || "";
+    var kind = flipActive(q);
+    if (kind === "incorrect") return stem.replace("不正确的是", "正确的是").replace("错误的是", "正确的是");
+    if (kind === "correct") return stem.replace("正确的是", "错误的是");
+    return stem;
+  }
+  function acceptableIds(q) {
+    if (!flipActive(q)) return ((q && q.answer) || []).slice();
+    var keys = optionKeys(q);
+    var ans = q.answer || [];
+    var acc = [];
+    for (var i = 0; i < keys.length; i++) if (ans.indexOf(keys[i]) < 0) acc.push(keys[i]);
+    return acc;
   }
   function validPerm(q, perm) {
     var keys = optionKeys(q);
@@ -949,7 +1053,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     return null;
   }
   function displayAnswerText(q) {
-    var ans = q.answer || [];
+    var ans = acceptableIds(q);
     var letters = [];
     for (var i = 0; i < ans.length; i++) {
       var d = displayOf(q, ans[i]);
@@ -961,16 +1065,28 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
   }
   function displayAnswerDetail(q) {
     if (q.type === "fill") return "参考答案：" + (q.answer || []).join("；");
-    var ans = (q.answer || []).slice();
+    var ids = acceptableIds(q);
+    var kind = flipActive(q);
     var parts = [];
-    for (var i = 0; i < ans.length; i++) {
-      var d = displayOf(q, ans[i]);
-      var text = q.options && q.options[ans[i]] != null ? q.options[ans[i]] : "";
+    for (var i = 0; i < ids.length; i++) {
+      var d = displayOf(q, ids[i]);
+      var text = q.options && q.options[ids[i]] != null ? q.options[ids[i]] : "";
       if (d && text) parts.push(d + "　" + text);
       else if (d) parts.push(d);
-      else parts.push(String(ans[i]));
+      else parts.push(String(ids[i]));
     }
-    return "正确答案：" + (parts.length ? parts.join("；") : "（未给出）");
+    var body = parts.length ? parts.join("；") : "（未给出）";
+    if (kind === "incorrect") return "问法已改成选正确说法，任选一项即可：" + body;
+    if (kind === "correct") return "问法已改成选错误说法，任选一项即可：" + body;
+    return "正确答案：" + body;
+  }
+  function reshuffleShown(q) {
+    if (!q || q.type === "fill") return;
+    if (q.type !== "single" && q.type !== "multi" && q.type !== "judge") return;
+    var keys = optionKeys(q);
+    if (keys.length < 2) return;
+    if (!state.optionOrder) state.optionOrder = {};
+    state.optionOrder[q.id] = shuffleDifferent(keys, state.optionOrder[q.id]);
   }
   function startQuiz(opts) {
     var ids = collectIds(opts);
@@ -984,11 +1100,13 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     state.filterSource = opts.source || null;
     state.filterType = opts.type || null;
     state.order = ids;
+    state.reshuffleOnShow = !!opts.reshuffleOnShow;
     state.optionOrder = buildOptionOrder(ids, null);
     state.index = 0;
     state.selected = [];
     state.submitted = false;
     state.lastResult = null;
+    if (state.reshuffleOnShow) reshuffleShown(currentQ());
     persistSession();
     render();
     window.scrollTo(0, 0);
@@ -1001,6 +1119,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
       order: state.order,
       index: state.index,
       optionOrder: state.optionOrder || {},
+      reshuffleOnShow: !!state.reshuffleOnShow,
     };
     saveStore();
   }
@@ -1017,9 +1136,11 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     // order for the rest of the sitting instead of reshuffling on resume.
     if (s.optionOrder) state.optionOrder = buildOptionOrder(s.order, s.optionOrder);
     else state.optionOrder = canonicalOptionOrder(s.order);
+    state.reshuffleOnShow = !!s.reshuffleOnShow;
     state.selected = [];
     state.submitted = false;
     state.lastResult = null;
+    if (state.reshuffleOnShow) reshuffleShown(currentQ());
     // if this question was already answered in this sitting we still start fresh UI,
     // but user can re-answer. Fine.
     persistSession();
@@ -1031,11 +1152,11 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
   function currentQ() {
     return byId(state.order[state.index]);
   }
-  function toggleSelect(letter) {
+  function toggleSelect(letter, origAttr) {
     var q = currentQ();
     if (!q || state.submitted || q.type === "fill") return;
-    var orig = originalOf(q, letter);
-    if (!orig) return;
+    var orig = origAttr || originalOf(q, letter);
+    if (!orig || !q.options || q.options[orig] == null) return;
     if (q.type === "single" || q.type === "judge") {
       state.selected = [orig];
       render();
@@ -1053,6 +1174,13 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     var aa = a.slice().sort().join("");
     var bb = b.slice().sort().join("");
     return aa === bb;
+  }
+  function choiceCorrect(q, selected) {
+    if (flipActive(q)) {
+      if (!selected || selected.length !== 1) return false;
+      return acceptableIds(q).indexOf(selected[0]) >= 0;
+    }
+    return sameSet(selected, q.answer);
   }
   function submit() {
     var q = currentQ();
@@ -1081,7 +1209,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
       render();
       return;
     }
-    var ok = sameSet(state.selected, q.answer);
+    var ok = choiceCorrect(q, state.selected);
     state.submitted = true;
     state.lastResult = { correct: ok, noAnswer: false };
     record(q, ok, false, state.selected.slice());
@@ -1111,6 +1239,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     state.selected = [];
     state.submitted = false;
     state.lastResult = null;
+    if (state.reshuffleOnShow) reshuffleShown(currentQ());
     persistSession();
     render();
     window.scrollTo(0, 0);
@@ -1168,18 +1297,28 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     html += '<div class="stat"><div class="n">' + st.wrong + '</div><div class="l">错题本</div></div>';
     html += "</div>";
 
+    html += '<button class="random-cta" type="button" data-act="start-random">';
+    html += '<div><div class="t">随机刷</div><div class="s">题目顺序随机，单选选项每次看到都重新打乱</div></div>';
+    html += '<div class="arrow">→</div></button>';
+    html += '<p class="mode-note">按选项内容判对错，不看屏幕上的 A/B/C/D，用来防止背字母。填空仍按书上原词。判断题只换「对 / 错」的位置，不会把这道题的对错反过来。</p>';
+
     if (resume) {
       html += '<button class="resume" type="button" data-act="resume"><div><div class="t">继续上次练习</div><div class="s">' +
         esc(resumeTxt) + '</div></div><div class="arrow">→</div></button>';
     }
 
+    var nFlip = flipEligibleCount();
     html += '<section class="sec"><h2 class="sec-h">练习方式</h2><div class="mode-grid">';
-    html += '<button class="mode-card" type="button" data-act="start-all"><div class="t">全部顺序</div><div class="s">按试卷顺序刷完</div></button>';
-    html += '<button class="mode-card" type="button" data-act="start-random"><div class="t">随机练习</div><div class="s">打乱顺序重新练</div></button>';
+    html += '<button class="mode-card" type="button" data-act="start-all"><div class="t">全部顺序</div><div class="s">题目按试卷顺序</div></button>';
     html += '<button class="mode-card" type="button" data-act="start-wrong"><div class="t">只刷错题</div><div class="s">' + st.wrong + " 道待复习</div></button>";
     html += '<button class="mode-card" type="button" data-act="toggle-auto"><div class="t">选完即判</div><div class="s">' +
       (state.autoCheck ? "单选和判断选完即出解析" : "已关闭，需点确定") + "</div></button>";
-    html += "</div></section>";
+    html += "</div>";
+    html += '<button class="linkish flip-toggle" type="button" data-act="toggle-flip">' +
+      (store.flipAsk ? "对错设问对调：已开启。" : "对错设问对调：已关闭。") +
+      "只改题干写明「正确的是 / 错误的是」的单选，这套题里有 " + nFlip +
+      " 道。判断、填空和「不属于 / 不包括」不会改。</button>";
+    html += "</section>";
 
     html += '<section class="sec"><h2 class="sec-h">按题型</h2><div class="type-row">';
     html += typeRow("single", "单选题", typeCount("single"));
@@ -1190,7 +1329,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     html += '<div class="foot-actions">';
     html += '<button class="linkish" type="button" data-act="clear">清空本地进度</button>';
     html += "</div>";
-    html += '<p class="fine-print">选完并提交后显示解析。填空必须按书上原词，多一个字或换近义词都不算对。<br>第一次打开时，错题本里已放了你上次在学习通上错的 11 道，可先点「只刷错题」。<br>作答记录只保存在这台设备的浏览器里。题目来自学习通模拟测试，仅供复习，没有上仓库。</p>';
+    html += '<p class="fine-print">随机刷打乱题目顺序，并且每次看到单选题都重新打乱选项。全部顺序仍按试卷顺序。<br>填空必须按书上原词，多一个字或换近义词都不算对。<br>第一次打开时，错题本里已放了你上次在学习通上错的 11 道，可先点「只刷错题」。<br>作答记录只保存在这台设备的浏览器里。题目来自学习通模拟测试，仅供复习，没有上仓库。</p>';
     html += "</div>";
     appEl.innerHTML = html;
   }
@@ -1228,6 +1367,8 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
 
     html += '<div class="tags">';
     html += '<span class="tag muted-fill">' + typeLabel(q.type) + "</span>";
+    if (state.mode === "random") html += '<span class="tag">随机刷</span>';
+    if (flipActive(q)) html += '<span class="tag warn">问法已对调</span>';
     html += '<span class="tag">' + esc(q.chapterName || q.sourceName || "") + "</span>";
     if (q.flagged) html += '<span class="tag warn">待核</span>';
     if (q.noAnswer || !((q.answer && q.answer.length) || q.type === "never")) {
@@ -1240,7 +1381,17 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     } else if (q.type === "fill") {
       html += renderFillStem(q);
     } else {
-      html += '<p class="stem">' + esc(q.stem) + "</p>";
+      html += '<p class="stem">' + esc(displayStem(q)) + "</p>";
+    }
+    if (state.reshuffleOnShow && q.type === "single") {
+      html += '<p class="shuffle-hint">选项顺序已打乱，按选项内容选，不要背 A/B/C/D。</p>';
+    } else if (state.reshuffleOnShow && q.type === "judge") {
+      html += '<p class="shuffle-hint">「对 / 错」位置已打乱。按说法本身判断，这道题的对错不会被反过来。</p>';
+    }
+    if (flipActive(q) === "incorrect") {
+      html += '<p class="shuffle-hint">这道题原问「不正确的是」或「错误的是」，已改成选一句正确说法。其它题不会这样改。</p>';
+    } else if (flipActive(q) === "correct") {
+      html += '<p class="shuffle-hint">这道题原问「正确的是」，已改成选一句错误说法。其它题不会这样改。</p>';
     }
     if (q.image) {
       html +=
@@ -1267,7 +1418,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
           if (noAns) {
             if (sel) cls += " selected";
           } else {
-            var isAns = (q.answer || []).indexOf(row.original) >= 0;
+            var isAns = acceptableIds(q).indexOf(row.original) >= 0;
             if (isAns) cls += " correct";
             else if (sel) cls += " wrong";
           }
@@ -1277,6 +1428,8 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
           cls +
           '" type="button" data-act="opt" data-letter="' +
           L +
+          '" data-orig="' +
+          row.original +
           '"' +
           (state.submitted ? " disabled" : "") +
           '><span class="letter">' +
@@ -1389,13 +1542,19 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
       return;
     }
     if (act === "start-all") return startQuiz({ mode: "all" });
-    if (act === "start-random") return startQuiz({ mode: "random", random: true });
+    if (act === "start-random") return startQuiz({ mode: "random", random: true, reshuffleOnShow: true });
     if (act === "start-wrong") return startQuiz({ mode: "wrong", wrongOnly: true, random: true });
     if (act === "start-type") return startQuiz({ mode: "type", type: t.getAttribute("data-type") });
     if (act === "start-source") return startQuiz({ mode: "source", source: t.getAttribute("data-id") });
     if (act === "toggle-auto") {
       state.autoCheck = !state.autoCheck;
       store.autoCheck = state.autoCheck;
+      saveStore();
+      render();
+      return;
+    }
+    if (act === "toggle-flip") {
+      store.flipAsk = !store.flipAsk;
       saveStore();
       render();
       return;
@@ -1417,7 +1576,7 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
       window.scrollTo(0, 0);
       return;
     }
-    if (act === "opt") return toggleSelect(t.getAttribute("data-letter"));
+    if (act === "opt") return toggleSelect(t.getAttribute("data-letter"), t.getAttribute("data-orig"));
     if (act === "submit") return submit();
     if (act === "next") return go(1);
     if (act === "prev") return go(-1);
@@ -1447,6 +1606,140 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     if (originalOf(q, k)) toggleSelect(k);
   }
 
+  function runSelfTest() {
+    var backup = null;
+    var hadStore = false;
+    try {
+      backup = localStorage.getItem(STORAGE_KEY);
+      hadStore = backup != null;
+    } catch (e) {}
+    var lines = [];
+    var failed = 0;
+    function assert(name, cond) {
+      if (!cond) failed++;
+      lines.push((cond ? "PASS " : "FAIL ") + name);
+    }
+    try {
+      store.flipAsk = false;
+      state.autoCheck = false;
+      store.autoCheck = false;
+      render();
+      var flipBtn = appEl.querySelector('[data-act="toggle-flip"]');
+      assert("home shows 随机刷", !!appEl.querySelector('[data-act="start-random"]') && appEl.textContent.indexOf("随机刷") >= 0);
+      assert("home keeps 全部顺序", !!appEl.querySelector('[data-act="start-all"]'));
+      assert("flip defaults off", flipBtn && flipBtn.textContent.indexOf("已关闭") >= 0);
+
+      var eligible = [];
+      var nonSingle = 0;
+      for (var i = 0; i < QUESTIONS.length; i++) {
+        if (flipEligible(QUESTIONS[i])) eligible.push(QUESTIONS[i].id);
+        if (QUESTIONS[i].type !== "single" && stemFlipKind(QUESTIONS[i])) nonSingle++;
+      }
+      assert("only explicit correct/incorrect stems", eligible.join(",") === "mock-08,mock-18");
+      assert("judge and fill never flip", nonSingle === 0);
+      assert("不属于 stays ineligible", !flipEligible(byId("mock-01")) && !flipEligible(byId("mock-03")));
+      assert("不包括 stays ineligible", !flipEligible(byId("mock-02")) && !flipEligible(byId("mock-14")) && !flipEligible(byId("mock-20")));
+
+      var q8 = byId("mock-08");
+      assert("flip off keeps original stem", displayStem(q8) === q8.stem);
+      assert("flip off grades original id", choiceCorrect(q8, ["D"]) === true && choiceCorrect(q8, ["A"]) === false);
+      store.flipAsk = true;
+      assert("incorrect ask becomes 正确的是", displayStem(q8) === "关于屋架结构，正确的是");
+      assert("flipped accepts any correct statement", choiceCorrect(q8, ["A"]) && choiceCorrect(q8, ["B"]) && choiceCorrect(q8, ["C"]));
+      assert("flipped rejects the incorrect statement", choiceCorrect(q8, ["D"]) === false);
+      assert("second explicit stem flips", displayStem(byId("mock-18")) === "关于张弦结构，正确的是");
+      startQuiz({ mode: "all" });
+      state.index = state.order.indexOf("mock-01");
+      state.submitted = false;
+      render();
+      assert("不属于 stem not rewritten", appEl.querySelector(".stem").textContent === byId("mock-01").stem);
+      state.index = state.order.indexOf("mock-31");
+      render();
+      assert("judge stem not rewritten", appEl.querySelector(".stem").textContent === byId("mock-31").stem);
+      assert("judge truth not inverted", choiceCorrect(byId("mock-34"), ["A"]) === true && choiceCorrect(byId("mock-34"), ["B"]) === false);
+      assert("fill still book word", gradeFill(byId("mock-21"), ["波长"]).correct === true);
+      assert("fill rejects extra character", gradeFill(byId("mock-21"), ["波长值"]).correct === false);
+      assert("fill rejects near synonym", gradeFill(byId("mock-25"), ["弯曲变形"]).correct === false);
+      assert("fill accepts 挠曲变形", gradeFill(byId("mock-25"), ["挠曲变形"]).correct === true);
+      store.flipAsk = false;
+
+      var paper = [];
+      for (var p = 0; p < QUESTIONS.length; p++) paper.push(QUESTIONS[p].id);
+      startQuiz({ mode: "all" });
+      assert("sequential keeps paper order", state.order.join(",") === paper.join(",") && state.reshuffleOnShow === false);
+      var seqOrder = state.optionOrder["mock-01"].slice();
+      go(1);
+      go(-1);
+      assert("sequential option order stays for the round", sameOrder(seqOrder, state.optionOrder["mock-01"]));
+
+      var differed = false;
+      for (var t = 0; t < 6; t++) {
+        startQuiz({ mode: "random", random: true, reshuffleOnShow: true });
+        if (state.order.join(",") !== paper.join(",")) differed = true;
+      }
+      assert("random question order", differed && state.mode === "random" && state.order.length === 50);
+
+      var ri = -1;
+      for (var r = 0; r < state.order.length; r++) {
+        if (byId(state.order[r]).type === "single") { ri = r; break; }
+      }
+      state.index = ri;
+      state.selected = [];
+      state.submitted = false;
+      state.lastResult = null;
+      var rq = currentQ();
+      var before = state.optionOrder[rq.id].slice();
+      reshuffleShown(rq);
+      assert("single options change on each show", !sameOrder(before, state.optionOrder[rq.id]));
+      var letters = rowsFor(rq).map(function (row) { return row.display; }).join("");
+      assert("screen letters are only a display order", letters === "ABCD");
+      var ans = rq.answer[0];
+      assert("grade uses original id", choiceCorrect(rq, [ans]) === true);
+      assert("display letter maps back to original id", originalOf(rq, displayOf(rq, ans)) === ans);
+      render();
+      var btn = appEl.querySelector('.opt[data-orig="' + ans + '"]');
+      assert("button text is the answer content", !!btn && btn.querySelector(".txt").textContent === rq.options[ans]);
+      toggleSelect(btn.getAttribute("data-letter"), btn.getAttribute("data-orig"));
+      if (!state.submitted) submit();
+      assert("shuffled letter still marked correct", state.lastResult && state.lastResult.correct === true);
+      assert("saved pick is original id", store.answered[rq.id].pick[0] === ans);
+
+      state.view = "quiz";
+      state.mode = "random";
+      state.reshuffleOnShow = true;
+      state.order = ["mock-34"];
+      state.index = 0;
+      state.selected = [];
+      state.submitted = false;
+      state.lastResult = null;
+      state.optionOrder["mock-34"] = ["A", "B"];
+      reshuffleShown(byId("mock-34"));
+      assert("judge positions swap without flipping truth", state.optionOrder["mock-34"].join("") === "BA" && choiceCorrect(byId("mock-34"), ["A"]) === true);
+      render();
+      var judgeBtn = appEl.querySelector('.opt[data-orig="A"]');
+      assert("对 stays on original id when letter moves", judgeBtn && judgeBtn.querySelector(".txt").textContent === "对" && judgeBtn.getAttribute("data-letter") === "B");
+      toggleSelect(judgeBtn.getAttribute("data-letter"), judgeBtn.getAttribute("data-orig"));
+      if (!state.submitted) submit();
+      assert("judge graded by 对 id not by letter B", state.lastResult && state.lastResult.correct === true && store.answered["mock-34"].pick[0] === "A");
+
+      var untouched = state.optionOrder["mock-21"];
+      reshuffleShown(byId("mock-21"));
+      assert("fill is not reshuffled", state.optionOrder["mock-21"] === untouched);
+      assert("bank unchanged", QUESTIONS.length === 50 && byId("mock-30").answer[0] === "加肋型");
+      saveStore();
+      var raw = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      assert("existing store shape kept", !!raw.answered && !!raw.wrong && raw.flipAsk === false);
+    } catch (err) {
+      failed++;
+      lines.push("FAIL exception " + (err && err.stack ? err.stack : err));
+    }
+    try {
+      if (hadStore) localStorage.setItem(STORAGE_KEY, backup);
+      else localStorage.removeItem(STORAGE_KEY);
+    } catch (e) {}
+    appEl.innerHTML = '<pre id="selftest">' + lines.join("\n") + "\n" + (failed ? "FAILED " + failed : "ALL PASS") + "</pre>";
+  }
+
   /* ---------- boot ---------- */
   function boot(data) {
     DATA = data;
@@ -1464,6 +1757,14 @@ window.QUIZ_DATA = {"meta":{"title":"建筑结构选型 模拟测试刷题","pre
     var qa = params.get("qa");
     var start = params.get("start");
     var qid = params.get("qid");
+    if (params.get("selftest") === "1") {
+      runSelfTest();
+      return;
+    }
+    if (start === "random") {
+      startQuiz({ mode: "random", random: true, reshuffleOnShow: true });
+      return;
+    }
     if (qa === "question" || start === "all" || qid) {
       startQuiz({ mode: "all" });
       if (qid) {
